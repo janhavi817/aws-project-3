@@ -28,19 +28,30 @@ def deploy_multi_tier():
     try:
         alb_sg = ec2.create_security_group(GroupName='Tier3-ALB-SG', Description='ALB SG', VpcId=vpc_id)
         ec2.authorize_security_group_ingress(GroupId=alb_sg['GroupId'], IpPermissions=[{'IpProtocol': 'tcp', 'FromPort': 80, 'ToPort': 80, 'IpRanges': [{'CidrIp': '0.0.0.0/0'}]}])
-
+        print("[OK] ALB SG Created.")
+    except Exception as e:
+        alb_sg = ec2.describe_security_groups(GroupNames=['Tier3-ALB-SG'])['SecurityGroups'][0]
+        
+    try:
         front_sg = ec2.create_security_group(GroupName='Tier3-Frontend-SG', Description='Frontend SG', VpcId=vpc_id)
         ec2.authorize_security_group_ingress(GroupId=front_sg['GroupId'], IpPermissions=[{'IpProtocol': 'tcp', 'FromPort': 80, 'ToPort': 80, 'UserIdGroupPairs': [{'GroupId': alb_sg['GroupId']}]}])
+        print("[OK] Frontend SG Created.")
+    except Exception as e:
+        front_sg = ec2.describe_security_groups(GroupNames=['Tier3-Frontend-SG'])['SecurityGroups'][0]
 
+    try:
         back_sg = ec2.create_security_group(GroupName='Tier3-Backend-SG', Description='Backend SG', VpcId=vpc_id)
         ec2.authorize_security_group_ingress(GroupId=back_sg['GroupId'], IpPermissions=[{'IpProtocol': 'tcp', 'FromPort': 8080, 'ToPort': 8080, 'UserIdGroupPairs': [{'GroupId': alb_sg['GroupId']}]}])
+        print("[OK] Backend SG Created.")
+    except Exception as e:
+        back_sg = ec2.describe_security_groups(GroupNames=['Tier3-Backend-SG'])['SecurityGroups'][0]
 
+    try:
         db_sg = ec2.create_security_group(GroupName='Tier3-DB-SG', Description='Database SG', VpcId=vpc_id)
         ec2.authorize_security_group_ingress(GroupId=db_sg['GroupId'], IpPermissions=[{'IpProtocol': 'tcp', 'FromPort': 3306, 'ToPort': 3306, 'UserIdGroupPairs': [{'GroupId': back_sg['GroupId']}]}])
-        print("[OK] Security Groups Created for all 3 Tiers.")
+        print("[OK] Database SG Created.")
     except Exception as e:
-        print(f"[INFO] Security Group issue (might already exist): {e}")
-        return # Exit early if SGs already exist for safety in this script
+        db_sg = ec2.describe_security_groups(GroupNames=['Tier3-DB-SG'])['SecurityGroups'][0]
 
     # 3. Target Groups & Application Load Balancer
     try:
@@ -65,8 +76,15 @@ def deploy_multi_tier():
         )
         print("[OK] Application Load Balancer and Routing Rules created.")
     except Exception as e:
-        print(f"Error creating ALB/Target Groups: {e}")
-        return
+        if 'DuplicateTargetGroupName' in str(e) or 'DuplicateLoadBalancerName' in str(e):
+            print("[INFO] Load Balancer / Target Groups already exist. Fetching them...")
+            front_tg = elbv2.describe_target_groups(Names=['Tier3-Front-TG'])
+            back_tg = elbv2.describe_target_groups(Names=['Tier3-Back-TG'])
+            alb = elbv2.describe_load_balancers(Names=['Tier3-ALB'])
+            alb_dns = alb['LoadBalancers'][0]['DNSName']
+        else:
+            print(f"Error creating ALB/Target Groups: {e}")
+            return
 
     # 4. Create RDS Database (Background process)
     print("[INFO] Initiating Amazon RDS MySQL Database creation (This happens in the background).")
@@ -148,8 +166,8 @@ cat << 'EOF' > /var/www/html/index.html
 EOF
 """
     
-    back_inst = ec2.run_instances(ImageId=ami_id, InstanceType='t3.micro', MinCount=1, MaxCount=1, SecurityGroupIds=[back_sg['GroupId']], UserData=b64encode(back_ud.encode()).decode())
-    front_inst = ec2.run_instances(ImageId=ami_id, InstanceType='t3.micro', MinCount=1, MaxCount=1, SecurityGroupIds=[front_sg['GroupId']], UserData=b64encode(front_ud.encode()).decode())
+    back_inst = ec2.run_instances(ImageId=ami_id, InstanceType='t3.micro', MinCount=1, MaxCount=1, SubnetId=subnet_ids[0], SecurityGroupIds=[back_sg['GroupId']], UserData=b64encode(back_ud.encode()).decode())
+    front_inst = ec2.run_instances(ImageId=ami_id, InstanceType='t3.micro', MinCount=1, MaxCount=1, SubnetId=subnet_ids[0], SecurityGroupIds=[front_sg['GroupId']], UserData=b64encode(front_ud.encode()).decode())
     
     print("[OK] EC2 Instances for Frontend and Backend launched.")
 
